@@ -11,7 +11,12 @@ LAYOUT = "wide"
 INITIAL_SIDEBAR_STATE = "collapsed"
 
 # Model configuration
-MODEL_NAME = "qwen/qwen3.8-27b"
+MODEL_NAME = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b").strip() or "qwen/qwen3.8-27b"
+# Migrate retired Groq vision-model IDs while keeping support for other configured vision models.
+if MODEL_NAME in {"meta-llama/llama-4-scout-17b-16e-instruct", "qwen/qwen3.6-27b"}:
+    MODEL_NAME = "qwen/qwen3.8-27b"
+GROQ_TIMEOUT_SECONDS = 25.0
+
 
 # API Configuration
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")

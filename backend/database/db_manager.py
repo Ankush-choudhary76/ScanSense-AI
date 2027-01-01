@@ -118,6 +118,7 @@ def get_all_sessions():
 def delete_session(session_id):
     conn = sqlite3.connect(DB_NAME)
     c = conn.cursor()
+    c.execute("DELETE FROM memory_summaries WHERE session_id = ?", (session_id,))
     c.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
     c.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
     conn.commit()

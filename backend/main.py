@@ -1,12 +1,11 @@
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, BackgroundTasks
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from typing import List, Optional
+from typing import Optional
 import base64
 import os
 import io
+from pathlib import Path
 import PyPDF2
 from PIL import Image
 
@@ -14,20 +13,22 @@ from PIL import Image
 from .database.db_manager import (
     init_db, create_session, save_message, get_chat_history,
     get_all_sessions, delete_session, update_session_context,
-    get_session_context, save_memory_summary, get_recent_memory_summaries
+    get_session_context
 )
-from .utils.ai_assistant import stream_chat_response, is_medical_content, summarize_session
+from .utils.ai_assistant import AIServiceUnavailable, stream_chat_response
+from .config.settings import GROQ_API_KEY
+from .demo_access import demo_access
 
 app = FastAPI(title="ScanSense AI API")
 
-# Add CORS middleware for frontend communication
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Allow all origins since frontend is served from same server
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# The frontend is served from the same origin. No wildcard CORS or anonymous
+# medical-data endpoints. This demo is explicitly single-owner, not a
+# production clinical application.
+app.middleware("http")(demo_access)
+
+@app.get("/healthz")
+def healthz():
+    return {"status": "ok"}
 
 @app.on_event("startup")
 def startup_event():
@@ -71,8 +72,10 @@ def delete_chat_session(session_id: int):
 async def upload_file(file: UploadFile = File(...)):
     """ Endpoint to extract content from files and return context """
     try:
-        content = await file.read()
-        file_ext = os.path.splitext(file.filename)[1].lower()
+        content = await file.read(10 * 1024 * 1024 + 1)
+        if len(content) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Demo file is larger than 10 MB")
+        file_ext = os.path.splitext(file.filename or "")[1].lower()
         
         extracted_context = ""
         content_type = ""
@@ -81,8 +84,8 @@ async def upload_file(file: UploadFile = File(...)):
         if file_ext == '.pdf':
             content_type = 'pdf'
             pdf_reader = PyPDF2.PdfReader(io.BytesIO(content))
-            for page in pdf_reader.pages:
-                extracted_context += page.extract_text()
+            for page in pdf_reader.pages[:50]:
+                extracted_context += page.extract_text() or ""
                 
         elif file_ext == '.docx':
             content_type = 'pdf'  # Treat document text context same as pdf
@@ -109,6 +112,9 @@ async def upload_file(file: UploadFile = File(...)):
         elif file_ext in ['.png', '.jpg', '.jpeg', '.jpe', '.webp', '.bmp', '.gif', '.tiff']:
             content_type = 'image'
             image = Image.open(io.BytesIO(content))
+            if image.width * image.height > 16_000_000:
+                raise HTTPException(status_code=413, detail="Demo image is too large")
+            image.thumbnail((2048, 2048))
             buffered = io.BytesIO()
             image.convert('RGB').save(buffered, format="JPEG")
             encoded_image = base64.b64encode(buffered.getvalue()).decode('utf-8')
@@ -124,11 +130,17 @@ async def upload_file(file: UploadFile = File(...)):
             "filename": file.filename
         }
         
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Unable to process the demo file")
 
 @app.post("/api/chat")  # send a message and get AI response (with SSE streaming)
 async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks):
+    if len(request.message) > 12000 or len(request.context or "") > 8_000_000:
+        raise HTTPException(status_code=413, detail="Demo request is too large")
+    if not GROQ_API_KEY or not GROQ_API_KEY.strip() or GROQ_API_KEY.strip().lower().startswith(("your_", "replace_")):
+        raise HTTPException(status_code=503, detail="AI service is not configured")
     if not request.session_id:
         request.session_id = create_session(request.message[:30] + "...")
     
@@ -149,51 +161,38 @@ async def chat_endpoint(request: ChatRequest, background_tasks: BackgroundTasks)
     chat_history = get_chat_history(request.session_id)
 
     # Fetch long-term memory (summaries of past sessions)
-    long_term_memories = get_recent_memory_summaries(
-        exclude_session_id=request.session_id, limit=5
-    )
+    # Do not mix medical summaries from other sessions without authenticated ownership.
+    long_term_memories = []
 
     # Generate response (SSE streaming)
     def sse_event_generator():
         full_response = ""
         yield f"data: SESSION_ID:{request.session_id}\n\n"
         
-        for chunk in stream_chat_response(
-            chat_history=chat_history,
-            context=current_context,
-            content_type=current_content_type,
-            user_text=request.message,
-            long_term_memories=long_term_memories
-        ):
-            full_response += chunk
-            # Standard SSE has issues with raw newlines in 'data:' chunks.
-            # We replace \n with \r (carriage return) which frontend will swap back.
-            safe_chunk = chunk.replace("\n", "\r")
-            yield f"data: {safe_chunk}\n\n"
-        
+        try:
+            for chunk in stream_chat_response(
+                chat_history=chat_history,
+                context=current_context,
+                content_type=current_content_type,
+                user_text=request.message,
+                long_term_memories=long_term_memories
+            ):
+                full_response += chunk
+                # Standard SSE has issues with raw newlines in 'data:' chunks.
+                # We replace \n with \r (carriage return) which frontend will swap back.
+                safe_chunk = chunk.replace("\n", "\r")
+                yield f"data: {safe_chunk}\n\n"
+        except AIServiceUnavailable:
+            yield "data: The AI service is unavailable. Do not rely on an incomplete answer for medical decisions.\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
         # Save assistant reply
         save_message(request.session_id, "assistant", full_response)
-
-        # Background: generate & save session summary for long-term memory
-        updated_history = get_chat_history(request.session_id)
-        if len(updated_history) >= 2:
-            summary = summarize_session(updated_history)
-            if summary:
-                save_memory_summary(request.session_id, summary)
 
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(sse_event_generator(), media_type="text/event-stream")
-
-@app.get("/api/debug")
-def debug_env():
-    import os
-    key = os.getenv("GROQ_API_KEY")
-    return {
-        "groq_key_exists": key is not None,
-        "groq_key_length": len(key) if key else 0,
-        "groq_key_prefix": key[:6] if key else "None"
-    }
 
 # --- Static File Serving (Connect Frontend) ---
 
@@ -203,20 +202,17 @@ FRONTEND_DIST = os.path.join(BASE_DIR, "..", "frontend")
 
 # Mount the static files (compiled React app or vanilla HTML)
 if os.path.exists(FRONTEND_DIST):
-    # We no longer strictly need /assets mounted if everything is in frontend root, 
-    # but we can mount the whole frontend root safely as static exceptions or keep it 
-    # handled by the catchall. Let's just rely on the catch-all for simplicity 
-    # or mount specific dirs if needed.
-    # We will just remove the specific assets mount since it's not needed for vanilla js structure,
-    # and let the catch-all resolve everything.
+    frontend_root = Path(FRONTEND_DIST).resolve()
 
     @app.get("/{rest_of_path:path}")
     async def serve_frontend(rest_of_path: str):
-        # Serve the file if it exists (like style.css, app.js, images in assets etc.)
-        file_path = os.path.join(FRONTEND_DIST, rest_of_path)
-        if os.path.isfile(file_path):
+        file_path = (frontend_root / rest_of_path).resolve()
+        if not file_path.is_relative_to(frontend_root):
+            raise HTTPException(status_code=404, detail="Not found")
+        if file_path.is_file():
             return FileResponse(file_path)
-        # Otherwise, serve index.html
-        return FileResponse(os.path.join(FRONTEND_DIST, "index.html"))
+        if rest_of_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        return FileResponse(frontend_root / "index.html")
 else:
     print(f"Warning: Frontend build directory not found at {FRONTEND_DIST}. Run 'npm run build' in the frontend folder.")

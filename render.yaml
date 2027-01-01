@@ -4,9 +4,16 @@ services:
     env: python
     buildCommand: pip install -r backend/requirements.txt
     startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
     envVars:
+      - key: SCANSENSE_DEMO_PASSWORD
+        sync: false
+      - key: SCANSENSE_DEMO_ORIGIN
+        sync: false
       - key: GROQ_API_KEY
         sync: false
+      - key: GROQ_MODEL
+        value: qwen/qwen3.8-27b
       - key: OPENROUTER_API_KEY
         sync: false
       - key: HUGGINGFACEHUB_API_TOKEN
