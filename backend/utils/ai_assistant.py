@@ -1,18 +1,28 @@
+import logging
 from typing import TypedDict, Annotated, Sequence
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, AIMessage
 from langchain_groq import ChatGroq
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
-from ..config.settings import GROQ_API_KEY, MODEL_NAME, SYSTEM_PROMPT
+from ..config.settings import GROQ_API_KEY, GROQ_TIMEOUT_SECONDS, MODEL_NAME, SYSTEM_PROMPT
+
+logger = logging.getLogger(__name__)
+
+
+class AIServiceUnavailable(RuntimeError):
+    """Streaming inference could not produce a complete answer."""
+
 
 def get_llm(temperature=0.0, max_tokens=900):
-    if not GROQ_API_KEY:
-        raise ValueError("GROQ_API_KEY not found in environment variables.")
-    return ChatGroq(model=MODEL_NAME, api_key=GROQ_API_KEY, temperature=temperature, max_tokens=max_tokens)
+    key = (GROQ_API_KEY or "").strip()
+    if not key or key.lower().startswith(("your_", "replace_")):
+        raise ValueError("GROQ_API_KEY is not configured")
+    options = {"reasoning_format": "hidden"} if MODEL_NAME == "qwen/qwen3.8-27b" else {}
+    return ChatGroq(model=MODEL_NAME, api_key=key, temperature=temperature,
+                    max_tokens=max_tokens, timeout=GROQ_TIMEOUT_SECONDS,
+                    max_retries=1, **options)
 
 def is_medical_content(content, content_type):
-    llm = get_llm(temperature=0.0)
-    
     if content_type == 'image':
         msg = HumanMessage(
             content=[
@@ -29,10 +39,10 @@ def is_medical_content(content, content_type):
         return False
 
     try:
-        response = llm.invoke([msg])
-        return "YES" in str(response.content).strip().upper()
+        response = get_llm(temperature=0.0).invoke([msg])
+        return str(response.content).strip().upper().rstrip(".") == "YES"
     except Exception as e:
-        print(f"Validation Error: {e}")
+        logger.warning("Medical content classification unavailable (%s)", type(e).__name__)
         return False
 
 # LangGraph State
@@ -72,7 +82,6 @@ def summarize_session(chat_history: list) -> str:
             content = content[:500] + "... [truncated]"
         conversation_text += f"{role}: {content}\n"
 
-    llm = get_llm(temperature=0.0)
     prompt = (
         "Summarize the following medical conversation in 3-5 sentences. "
         "Focus on: the medical topic discussed, key findings, patient concerns, "
@@ -80,10 +89,10 @@ def summarize_session(chat_history: list) -> str:
         f"Conversation:\n{conversation_text}"
     )
     try:
-        response = llm.invoke([HumanMessage(content=prompt)])
+        response = get_llm(temperature=0.0).invoke([HumanMessage(content=prompt)])
         return response.content.strip()
     except Exception as e:
-        print(f"Summarization Error: {e}")
+        logger.warning("Session summarization unavailable (%s)", type(e).__name__)
         return ""
 
 
@@ -175,4 +184,5 @@ def stream_chat_response(chat_history, context, content_type, user_text, long_te
             yield buffer
 
     except Exception as e:
-        yield f"\nAPI Error: {e}"
+        logger.warning("Groq response unavailable (%s)", type(e).__name__)
+        raise AIServiceUnavailable("AI service unavailable") from None

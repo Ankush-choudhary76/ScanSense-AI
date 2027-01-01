@@ -1,6 +1,6 @@
 # ScanSense AI 🧿
 
-Welcome to **ScanSense AI**! This is a specialized, AI-powered medical assistant. It helps users analyze medical reports (PDFs) and medical images (X-rays, MRIs, etc.) using the powerful Llama model via Groq, intelligently orchestrated by **LangChain** and **LangGraph**, serving JSON endpoints via a high-performance **FastAPI** backend, and displayed on a clean **Vanilla JS** frontend.
+Welcome to **ScanSense AI**! This is a specialized, AI-powered medical assistant. It helps users analyze medical reports (PDFs) and medical images (X-rays, MRIs, etc.) using the Qwen vision model via Groq, intelligently orchestrated by **LangChain** and **LangGraph**, serving JSON endpoints via a high-performance **FastAPI** backend, and displayed on a clean **Vanilla JS** frontend.
 
 🌐 **Live Demo:** [Click here to try ScanSense AI live!](https://scansense-ai-dx0t.onrender.com/)
 
@@ -21,7 +21,7 @@ If you want to understand how every single file in the code works line-by-line, 
 * **FastAPI**: High-performance backend web framework.
 * **SQLite**: Lightweight local database (`chat.db`) for storing user sessions, messages, and memory summaries.
 * **LangGraph & LangChain**: AI workflow orchestration, message building, and agent routing.
-* **Groq API**: Extremely fast LLM inference engine hosting the **Llama 4 Scout** model.
+* **Groq API**: Extremely fast LLM inference engine hosting the **Qwen 3.8 27B** model.
 * **PyPDF2 & Pillow**: File processing libraries to extract text from medical PDFs and encode X-ray/MRI images.
 
 ### High-Level System Architecture
@@ -60,7 +60,7 @@ graph TD
         SSE[SSE Response<br>chunks streamed]
     end
 
-    AI_Pipeline -->|API Request| Groq[GROQ API<br>Llama 4 Scout 17b]
+    AI_Pipeline -->|API Request| Groq[GROQ API<br>Qwen 3.8 27B]
     Groq -->|Response Chunks| AI_Pipeline
     AI_Pipeline -.->|Stream| Backend
 
@@ -106,6 +106,8 @@ This app uses an AI brain from a company called Groq. You need a free key to con
 4. Open the `.env` file in notepad or any text editor and paste your API key exactly like this:
    ```env
    GROQ_API_KEY=your_copied_api_key_here
+   SCANSENSE_DEMO_PASSWORD=replace_with_a_random_password_of_at_least_32_characters
+   SCANSENSE_DEMO_ORIGIN=http://127.0.0.1:8000
    ```
 5. Save the file.
 
@@ -130,16 +132,20 @@ Go back to the main `ScanSense AI` folder in your terminal, and run:
 3. Bypasses frontend building (Vanilla JS does not need compiling!).
 4. **Starts the Unified Server** on Port 8000.
 
-Your browser will NOT automatically open, you must manually go to **`http://127.0.0.1:8000`** in your web browser, where you can start chatting with your AI!
+Your browser will NOT automatically open, you must manually go to **`http://127.0.0.1:8000`** in your web browser, where the browser will ask for username `demo` and your private demo password before allowing access. Use only synthetic medical examples.
 
 ---
 
 ## ✨ Features
 - **Build-Free Architecture:** A seamless, single-port architecture where FastAPI serves a high-performance logic engine and a clean Vanilla JS UI. No `npm install` or compilation needed!
-- **Long-Term Memory:** The AI remembers your past conversations by automatically generating session summaries and storing them in a local SQLite database.
-- **Strictly Medical Guardrails:** The AI validates every file you upload and uses late-binding prompt injection to absolutely refuse non-medical questions.
-- **Image & PDF Support:** Upload your medical PDFs or X-rays directly into the chat for visual analysis.
+- **Session Memory:** Current-session messages are stored locally. Cross-session memory and automatic medical summaries are disabled for privacy.
+- **Medical Scope:** Prompts and classification restrict the demo to medical questions, but model output is not clinical advice and guardrails are not guaranteed.
+- **Image & PDF Support:** Use synthetic example PDFs and images to demonstrate visual analysis. Do not upload real patient data.
 - **Persistent Storage:** Every chat session and assistant memory is saved inside the local `chat.db` database.
 - **Workflow Orchestration:** Advanced local routing built on **LangGraph**, providing smooth, real-time streaming capabilities.
 - **Custom Markdown Rendering:** A lightweight, built-in Javascript markdown parser ensures beautiful formatting for headings, lists, and bold text without external library bloat.
 
+
+### Provider maintenance and privacy
+
+Set `GROQ_API_KEY` in the server environment; `GROQ_MODEL` defaults to the supported vision model `qwen/qwen3.8-27b`. Known retired Groq vision IDs are migrated. Override with another vision-capable model only after checking your provider access. Requests have a bounded timeout and retry, and failures do not expose provider exception details. The application is a single-owner, private demo and is disabled until a random password of at least 32 characters is set in the server environment. Generate one locally with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Use HTTP Basic username `demo` over HTTPS (or local loopback), and never share or embed the password in the frontend. Set `SCANSENSE_DEMO_ORIGIN` to the exact deployed HTTPS origin. The public health endpoint reveals only service availability; all other routes require authentication. CORS is not enabled. Do not use real patient information; demo inputs are sent to the configured external model provider and stored locally. Cross-session memory injection and background summaries are disabled. For multi-user or clinical use, implement individual accounts, authorization, retention controls and appropriate compliance before deployment.
